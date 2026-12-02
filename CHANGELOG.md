@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- `extractfold.reread_gaps(rows, text, llm)` (module `extractfold.gaps`): re-reads empty
+  cells of dense columns (filled in >=90% of >=5 rows) in one batched `llm(messages)` call
+  (sync or async, injected by the caller). A value is kept only when it occurs in the
+  normalised text and only fills an empty cell; any failure returns the rows unchanged.
+  Not wired into `extract_rows_chunked`, which takes an engine, not an LLM callable.
+
 ## [0.5.1] - 2026-11-14
 
 ### Changed

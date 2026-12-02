@@ -25,6 +25,7 @@ from extractfold.engines.base import (
     validate_data,
 )
 from extractfold.entities import extract_entities
+from extractfold.gaps import reread_gaps
 from extractfold.parsing import parse_llm_json
 from extractfold.prescan import PreScan, prescan
 from extractfold.provenance import align_provenance, build_source_catalog
@@ -66,6 +67,7 @@ __all__ = [
     "parse_llm_json",
     "prescan",
     "propose_schema",
+    "reread_gaps",
     "shared_context",
     "suggest_rules",
     "template_to_schema",
