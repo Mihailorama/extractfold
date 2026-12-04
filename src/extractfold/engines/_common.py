@@ -19,12 +19,51 @@ async def maybe_await(value: Any) -> Any:
     return value
 
 
+_TEXT_EXTENSIONS = {"", "txt", "md", "markdown", "html", "htm", "json", "csv", "xml"}
+_DOCFOLD_HINT = 'pip install "extractfold[docfold_llm]" "docfold[pymupdf]"'
+
+
+def _is_text_file(path: Path) -> bool:
+    return path.suffix.lower().lstrip(".") in _TEXT_EXTENSIONS
+
+
 def read_document_text(file_path: str) -> str:
+    """Read a text document. Binary formats (PDF, images, DOCX) raise ValueError:
+    decoding their bytes as text silently corrupts them (GitHub #46)."""
     path = Path(file_path)
+    if not _is_text_file(path):
+        raise ValueError(
+            f"{path.name} is not a text file. Parse it to text first, e.g. with "
+            f"DocfoldLLMEngine or docfold, then call extract_text(). ({_DOCFOLD_HINT})"
+        )
     try:
         return path.read_text(encoding="utf-8")
     except UnicodeDecodeError:
         return path.read_bytes().decode("utf-8", errors="ignore")
+
+
+async def read_document(file_path: str) -> str:
+    """Text for a document: text files are read as is, binary formats (PDF, images,
+    DOCX) are parsed locally with docfold, so the file itself never leaves the machine."""
+    path = Path(file_path)
+    if _is_text_file(path):
+        return read_document_text(file_path)
+    return await docfold_text(file_path)
+
+
+async def docfold_text(file_path: str, engine_hint: str | None = None) -> str:
+    """Parse a document to Markdown locally with every docfold engine installed."""
+    try:
+        from docfold.cli import _build_router  # registers the installed engines
+        from docfold.engines.base import OutputFormat
+    except ImportError as exc:
+        raise ImportError(
+            f"{Path(file_path).name} needs docfold to be parsed locally: {_DOCFOLD_HINT}"
+        ) from exc
+    result = await _build_router().process(
+        file_path, output_format=OutputFormat.MARKDOWN, engine_hint=engine_hint
+    )
+    return str(result.content)
 
 
 def elapsed_ms(start: float) -> int:

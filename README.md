@@ -15,6 +15,7 @@ dependencies lazily.
 pip install extractfold
 pip install "extractfold[provider_router]"
 pip install "extractfold[llm_structured]"
+pip install "extractfold[docfold_llm]" "docfold[pymupdf]"   # PDF, images, DOCX
 pip install "extractfold[all]"
 ```
 
@@ -41,6 +42,12 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+A PDF, image or DOCX is parsed to text on your machine with
+[docfold](https://github.com/Mihailorama/docfold); only that text goes to the model,
+never the file itself. Without docfold installed, `extract()` on such a file raises
+an error with the install command instead of guessing. To parse yourself, pass text
+directly: `await engine.extract_text(text, schema)`.
 
 ## CLI
 

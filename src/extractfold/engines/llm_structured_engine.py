@@ -12,7 +12,7 @@ from extractfold.engines._common import (
     extract_data_payload,
     maybe_await,
     parse_json_object,
-    read_document_text,
+    read_document,
 )
 from extractfold.engines.base import (
     ExtractionCapabilities,
@@ -87,7 +87,7 @@ class LLMStructuredEngine(ExtractionEngine):
         return False
 
     async def extract(self, file_path: str, schema, **kwargs: Any) -> ExtractionResult:
-        text = kwargs.pop("text", None) or read_document_text(file_path)
+        text = kwargs.pop("text", None) or await read_document(file_path)
         return await self.extract_text(text, schema, **kwargs)
 
     async def extract_text(self, text: str, schema, **kwargs: Any) -> ExtractionResult:

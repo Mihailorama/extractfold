@@ -82,6 +82,8 @@ all = [
     "extractfold[lift,nuextract,provider_router,llm_structured,instructor,fenic,llamaextract,azure_docint,google_docai,textract,docfold_llm,evaluation,fast_json]",
 ]
 test = [
+    # docfold parses the binary-input regression test (GitHub #46) locally.
+    "docfold[pymupdf]>=0.6",
     "pytest>=7.0",
     "pytest-asyncio>=0.21",
     "ruff>=0.4",
