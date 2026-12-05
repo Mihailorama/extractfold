@@ -53,8 +53,14 @@ def test_read_document_text_refuses_binary(tmp_path: Path) -> None:
 def offline_local_only(monkeypatch):
     """No outbound connection, and docfold's all-engines router must not be touched."""
 
-    def refuse(*args, **kwargs):
-        raise AssertionError("outbound connection attempted")
+    real_connect = socket.socket.connect
+
+    def refuse(sock, address):
+        # asyncio on Windows connects a loopback socketpair; anything else is outbound.
+        host = address[0] if isinstance(address, tuple) else address
+        if host not in {"127.0.0.1", "::1", "localhost"}:
+            raise AssertionError(f"outbound connection attempted: {address!r}")
+        return real_connect(sock, address)
 
     def no_discovery():
         raise AssertionError("default path must not use docfold's all-engines router")
@@ -102,7 +108,11 @@ async def test_missing_local_parser_fails_clearly(
 ) -> None:
     path = tmp_path / "invoice.pdf"
     path.write_bytes(_pdf(compress=True))
-    monkeypatch.setitem(_common._LOCAL_PARSERS, "pdf", ("no_such_engine", "Nope", "pymupdf"))
+
+    def missing():
+        raise ImportError("No module named 'fitz'")
+
+    monkeypatch.setitem(_common._LOCAL_PARSERS, "pdf", (missing, "PyMuPDFEngine", "pymupdf"))
     with pytest.raises(ImportError, match=r'pip install "docfold\[pymupdf\]"'):
         await _common.read_document(str(path))
 

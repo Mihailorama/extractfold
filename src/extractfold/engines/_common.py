@@ -5,7 +5,7 @@ from __future__ import annotations
 import inspect
 import re
 import time
-from importlib import import_module
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -25,12 +25,30 @@ _TEXT_EXTENSIONS = {"", "txt", "md", "markdown", "html", "htm", "json", "csv", "
 # Default parsers for binary inputs: local only, fixed per format. A remote parser
 # (Mistral OCR, LlamaParse, cloud Document AI...) is never picked implicitly, because
 # it would receive the original file. Opt in by naming it: DocfoldLLMEngine(docfold_engine=...).
-# (module, class, docfold extra)
-_LOCAL_PARSERS: dict[str, tuple[str, str, str]] = {
-    "pdf": ("pymupdf_engine", "PyMuPDFEngine", "pymupdf"),
-    "docx": ("markitdown_engine", "MarkItDownEngine", "markitdown"),
+def _pymupdf() -> Any:
+    from docfold.engines.pymupdf_engine import PyMuPDFEngine
+
+    return PyMuPDFEngine()
+
+
+def _markitdown() -> Any:
+    from docfold.engines.markitdown_engine import MarkItDownEngine
+
+    return MarkItDownEngine()
+
+
+def _tesseract() -> Any:
+    from docfold.engines.tesseract_engine import TesseractEngine
+
+    return TesseractEngine()
+
+
+# extension -> (parser factory, parser name, docfold extra)
+_LOCAL_PARSERS: dict[str, tuple[Callable[[], Any], str, str]] = {
+    "pdf": (_pymupdf, "PyMuPDFEngine", "pymupdf"),
+    "docx": (_markitdown, "MarkItDownEngine", "markitdown"),
     **{
-        ext: ("tesseract_engine", "TesseractEngine", "tesseract")
+        ext: (_tesseract, "TesseractEngine", "tesseract")
         for ext in ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp")
     },
 }
@@ -92,10 +110,10 @@ async def docfold_text(file_path: str, engine_hint: str | None = None) -> str:
             f"No local parser for .{ext} files (local: {supported}). Parse it yourself and "
             "call extract_text(), or name a docfold engine explicitly."
         )
-    module, cls, extra = _LOCAL_PARSERS[ext]
+    factory, cls, extra = _LOCAL_PARSERS[ext]
     hint = f'pip install "docfold[{extra}]"'
     try:
-        engine = getattr(import_module(f"docfold.engines.{module}"), cls)()
+        engine = factory()
     except ImportError as exc:
         raise ImportError(f"{path.name} needs the local parser {cls}: {hint}") from exc
     if not engine.is_available():
