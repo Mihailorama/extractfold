@@ -9,7 +9,7 @@ from extractfold.engines._common import (
     build_result,
     maybe_await,
     parse_json_object,
-    read_document_text,
+    read_document,
 )
 from extractfold.engines.base import (
     ExtractionCapabilities,
@@ -67,7 +67,7 @@ class NuExtractEngine(ExtractionEngine):
 
     async def extract(self, file_path: str, schema, **kwargs: Any) -> ExtractionResult:
         schema_obj = load_schema(schema)
-        text = kwargs.pop("text", None) or read_document_text(file_path)
+        text = kwargs.pop("text", None) or await read_document(file_path)
         start = time.perf_counter()
         if self._backend_runner is not None:
             raw = await maybe_await(
