@@ -10,10 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `llm_structured`, `instructor` and `nuextract` no longer decode PDF, image or DOCX
   bytes as text before the model call (GitHub #46). The bytes were dropped silently, so
   a PDF with a compressed page stream reached the model without its text. Such files are
-  now parsed locally with docfold, and only the text is sent. Without docfold the
-  engines raise an error with the install command.
+  now parsed on the machine by a fixed local docfold parser (PDF: PyMuPDF, DOCX:
+  MarkItDown, images: Tesseract), and only the text is sent. A missing parser or an
+  unsupported binary format raises an error with the install command. A remote parser
+  (e.g. Mistral OCR) is never picked implicitly. It runs only when named explicitly via
+  `DocfoldLLMEngine(docfold_engine=...)`.
 - `docfold_llm` without a custom `docfold_runner` failed with "No available engine":
-  it built an empty docfold router. It now registers every installed docfold engine.
+  it built an empty docfold router. It now uses the same local parsers by default.
 - `read_document_text` raises `ValueError` on binary formats instead of corrupting them.
 
 ### Added

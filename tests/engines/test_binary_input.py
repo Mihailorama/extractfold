@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import socket
 import zlib
 from pathlib import Path
 
 import pytest
 
-from extractfold.engines import LLMStructuredEngine
+from extractfold.engines import LLMStructuredEngine, _common
 from extractfold.engines._common import read_document_text
 from tests.engines.helpers import INVOICE_SCHEMA
 
@@ -48,9 +49,29 @@ def test_read_document_text_refuses_binary(tmp_path: Path) -> None:
         read_document_text(str(path))
 
 
+@pytest.fixture
+def offline_local_only(monkeypatch):
+    """No outbound connection, and docfold's all-engines router must not be touched."""
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("outbound connection attempted")
+
+    def no_discovery():
+        raise AssertionError("default path must not use docfold's all-engines router")
+
+    import docfold.cli
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(docfold.cli, "_build_router", no_discovery)
+    # docfold's own env override must not reach a remote engine either.
+    monkeypatch.setenv("ENGINE_DEFAULT", "mistral_ocr")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("compress", [False, True])
-async def test_pdf_is_parsed_locally_before_the_llm(tmp_path: Path, compress: bool) -> None:
+async def test_pdf_is_parsed_locally_before_the_llm(
+    tmp_path: Path, compress: bool, offline_local_only
+) -> None:
     pytest.importorskip("fitz")
     path = tmp_path / "invoice.pdf"
     path.write_bytes(_pdf(compress))
@@ -65,3 +86,27 @@ async def test_pdf_is_parsed_locally_before_the_llm(tmp_path: Path, compress: bo
 
     assert INV in sent[0] and TOTAL in sent[0]
     assert "%PDF" not in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_unsupported_binary_fails_clearly(tmp_path: Path, offline_local_only) -> None:
+    path = tmp_path / "scan.xyz"
+    path.write_bytes(b"\x00\x01binary")
+    with pytest.raises(ValueError, match="No local parser for .xyz"):
+        await _common.read_document(str(path))
+
+
+@pytest.mark.asyncio
+async def test_missing_local_parser_fails_clearly(
+    tmp_path: Path, monkeypatch, offline_local_only
+) -> None:
+    path = tmp_path / "invoice.pdf"
+    path.write_bytes(_pdf(compress=True))
+    monkeypatch.setitem(_common._LOCAL_PARSERS, "pdf", ("no_such_engine", "Nope", "pymupdf"))
+    with pytest.raises(ImportError, match=r'pip install "docfold\[pymupdf\]"'):
+        await _common.read_document(str(path))
+
+
+def test_local_parser_map_is_fixed() -> None:
+    engines = {cls for _, cls, _ in _common._LOCAL_PARSERS.values()}
+    assert engines == {"PyMuPDFEngine", "MarkItDownEngine", "TesseractEngine"}

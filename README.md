@@ -43,11 +43,26 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-A PDF, image or DOCX is parsed to text on your machine with
-[docfold](https://github.com/Mihailorama/docfold); only that text goes to the model,
-never the file itself. Without docfold installed, `extract()` on such a file raises
-an error with the install command instead of guessing. To parse yourself, pass text
-directly: `await engine.extract_text(text, schema)`.
+### Where your file goes
+
+By default a PDF, image or DOCX is parsed to text on your machine, and only that
+text goes to the model provider (Anthropic in this example). The parser is fixed
+per format and always local:
+
+| Format | Local parser | Install |
+| --- | --- | --- |
+| PDF | PyMuPDF (text layer, no OCR) | `pip install "docfold[pymupdf]"` |
+| DOCX | MarkItDown | `pip install "docfold[markitdown]"` |
+| PNG, JPG, TIFF, BMP, WebP | Tesseract OCR | `pip install "docfold[tesseract]"` plus the `tesseract` binary |
+
+Plus `pip install "extractfold[docfold_llm]"` for docfold itself. If the parser for
+a format is missing, `extract()` raises an error with the install command. Any other
+binary format raises an error too. Nothing falls back to a remote service.
+
+A remote parser (Mistral OCR, LlamaParse, cloud Document AI and other docfold
+engines) receives the original file, so it runs only when you name it:
+`DocfoldLLMEngine(docfold_engine="mistral_ocr", llm_engine=...)`. To parse the
+document yourself, pass text directly: `await engine.extract_text(text, schema)`.
 
 ## CLI
 

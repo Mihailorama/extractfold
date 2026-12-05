@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import re
 import time
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -20,21 +21,33 @@ async def maybe_await(value: Any) -> Any:
 
 
 _TEXT_EXTENSIONS = {"", "txt", "md", "markdown", "html", "htm", "json", "csv", "xml"}
-_DOCFOLD_HINT = 'pip install "extractfold[docfold_llm]" "docfold[pymupdf]"'
+
+# Default parsers for binary inputs: local only, fixed per format. A remote parser
+# (Mistral OCR, LlamaParse, cloud Document AI...) is never picked implicitly, because
+# it would receive the original file. Opt in by naming it: DocfoldLLMEngine(docfold_engine=...).
+# (module, class, docfold extra)
+_LOCAL_PARSERS: dict[str, tuple[str, str, str]] = {
+    "pdf": ("pymupdf_engine", "PyMuPDFEngine", "pymupdf"),
+    "docx": ("markitdown_engine", "MarkItDownEngine", "markitdown"),
+    **{
+        ext: ("tesseract_engine", "TesseractEngine", "tesseract")
+        for ext in ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp")
+    },
+}
 
 
-def _is_text_file(path: Path) -> bool:
-    return path.suffix.lower().lstrip(".") in _TEXT_EXTENSIONS
+def _ext(path: Path) -> str:
+    return path.suffix.lower().lstrip(".")
 
 
 def read_document_text(file_path: str) -> str:
     """Read a text document. Binary formats (PDF, images, DOCX) raise ValueError:
     decoding their bytes as text silently corrupts them (GitHub #46)."""
     path = Path(file_path)
-    if not _is_text_file(path):
+    if _ext(path) not in _TEXT_EXTENSIONS:
         raise ValueError(
-            f"{path.name} is not a text file. Parse it to text first, e.g. with "
-            f"DocfoldLLMEngine or docfold, then call extract_text(). ({_DOCFOLD_HINT})"
+            f"{path.name} is not a text file. Use extract() for PDF, image or DOCX "
+            "(parsed locally with docfold), or parse it yourself and call extract_text()."
         )
     try:
         return path.read_text(encoding="utf-8")
@@ -43,26 +56,51 @@ def read_document_text(file_path: str) -> str:
 
 
 async def read_document(file_path: str) -> str:
-    """Text for a document: text files are read as is, binary formats (PDF, images,
-    DOCX) are parsed locally with docfold, so the file itself never leaves the machine."""
-    path = Path(file_path)
-    if _is_text_file(path):
+    """Text for a document: text files are read as is; PDF, images and DOCX are parsed
+    on this machine by a fixed local docfold parser, so the file never leaves it."""
+    if _ext(Path(file_path)) in _TEXT_EXTENSIONS:
         return read_document_text(file_path)
     return await docfold_text(file_path)
 
 
 async def docfold_text(file_path: str, engine_hint: str | None = None) -> str:
-    """Parse a document to Markdown locally with every docfold engine installed."""
+    """Parse a document to Markdown with docfold.
+
+    Without *engine_hint* only the fixed local parser for the format is used. Naming an
+    engine is the explicit opt-in for any installed docfold engine, remote ones included.
+    """
+    path = Path(file_path)
     try:
-        from docfold.cli import _build_router  # registers the installed engines
         from docfold.engines.base import OutputFormat
     except ImportError as exc:
         raise ImportError(
-            f"{Path(file_path).name} needs docfold to be parsed locally: {_DOCFOLD_HINT}"
+            f"{path.name} needs docfold to be parsed locally: "
+            'pip install "extractfold[docfold_llm]"'
         ) from exc
-    result = await _build_router().process(
-        file_path, output_format=OutputFormat.MARKDOWN, engine_hint=engine_hint
-    )
+    if engine_hint:
+        from docfold.cli import _build_router  # every installed engine, remote included
+
+        result = await _build_router().process(
+            file_path, output_format=OutputFormat.MARKDOWN, engine_hint=engine_hint
+        )
+        return str(result.content)
+
+    ext = _ext(path)
+    if ext not in _LOCAL_PARSERS:
+        supported = ", ".join(sorted(_LOCAL_PARSERS))
+        raise ValueError(
+            f"No local parser for .{ext} files (local: {supported}). Parse it yourself and "
+            "call extract_text(), or name a docfold engine explicitly."
+        )
+    module, cls, extra = _LOCAL_PARSERS[ext]
+    hint = f'pip install "docfold[{extra}]"'
+    try:
+        engine = getattr(import_module(f"docfold.engines.{module}"), cls)()
+    except ImportError as exc:
+        raise ImportError(f"{path.name} needs the local parser {cls}: {hint}") from exc
+    if not engine.is_available():
+        raise ImportError(f"{path.name} needs the local parser {cls}: {hint}")
+    result = await engine.process(file_path, output_format=OutputFormat.MARKDOWN)
     return str(result.content)
 
 
