@@ -18,6 +18,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `docfold_llm` without a custom `docfold_runner` failed with "No available engine":
   it built an empty docfold router. It now uses the same local parsers by default.
 - `read_document_text` raises `ValueError` on binary formats instead of corrupting them.
+- The `docfold_llm` extra now requires docfold 0.7 or later, the first release with the
+  MarkItDown adapter used for DOCX.
 
 ### Added
 - `extractfold.reread_gaps(rows, text, llm)` (module `extractfold.gaps`): re-reads empty

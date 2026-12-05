@@ -15,7 +15,9 @@ dependencies lazily.
 pip install extractfold
 pip install "extractfold[provider_router]"
 pip install "extractfold[llm_structured]"
-pip install "extractfold[docfold_llm]" "docfold[pymupdf]"   # PDF, images, DOCX
+pip install "extractfold[docfold_llm]" "docfold[pymupdf]>=0.7"     # + PDF
+pip install "extractfold[docfold_llm]" "docfold[markitdown]>=0.7"  # + DOCX
+pip install "extractfold[docfold_llm]" "docfold[tesseract]>=0.7"   # + images (needs the tesseract binary)
 pip install "extractfold[all]"
 ```
 
@@ -51,11 +53,11 @@ per format and always local:
 
 | Format | Local parser | Install |
 | --- | --- | --- |
-| PDF | PyMuPDF (text layer, no OCR) | `pip install "docfold[pymupdf]"` |
-| DOCX | MarkItDown | `pip install "docfold[markitdown]"` |
-| PNG, JPG, TIFF, BMP, WebP | Tesseract OCR | `pip install "docfold[tesseract]"` plus the `tesseract` binary |
+| PDF | PyMuPDF (text layer, no OCR) | `pip install "docfold[pymupdf]>=0.7"` |
+| DOCX | MarkItDown | `pip install "docfold[markitdown]>=0.7"` |
+| PNG, JPG, TIFF, BMP, WebP | Tesseract OCR | `pip install "docfold[tesseract]>=0.7"` plus the `tesseract` binary |
 
-Plus `pip install "extractfold[docfold_llm]"` for docfold itself. If the parser for
+Plus `pip install "extractfold[docfold_llm]"` for docfold itself (0.7 or later). If the parser for
 a format is missing, `extract()` raises an error with the install command. Any other
 binary format raises an error too. Nothing falls back to a remote service.
 
