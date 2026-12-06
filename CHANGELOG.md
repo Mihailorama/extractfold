@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `extractfold.extract_tables(text, {table: row schema}, engine=...)` (module
+  `extractfold.tables`): several tables from one reading of a document. One call per chunk
+  returns `{"<table>": [rows]}`, so the tables share the values of their common fields
+  (document number, dates, parties) and a document costs one call instead of one per table.
+  A cut answer is read again in halves; failed or still-cut chunks make the result invalid.
 - `extractfold.reread_gaps(rows, text, llm)` (module `extractfold.gaps`): re-reads empty
   cells of dense columns (filled in >=90% of >=5 rows) in one batched `llm(messages)` call
   (sync or async, injected by the caller). A value is kept only when it occurs in the
