@@ -46,7 +46,8 @@ async def extract_tables(
     whole text is one chunk. A chunk whose answer is cut at the token limit is halved at a
     line break and read again, up to *split_truncated* levels; a chunk still cut, or whose
     call failed, makes the result not ``valid`` and is listed in
-    ``metadata["chunking"]["failed_chunk_indexes"]`` / ``["truncated_chunk_indexes"]``.
+    ``metadata["chunking"]["failed_chunk_indexes"]`` / ``["truncated_chunk_indexes"]``; each
+    failure's engine error (``stage``, ``model``, ``message``) is in ``["errors"]``.
     Other keyword arguments reach the engine (e.g. ``context=``).
     """
     start = time.perf_counter()
@@ -81,17 +82,22 @@ async def extract_tables(
     failed: list[int] = []
     truncated: list[int] = []
     raw: list[Any] = []
+    errors: list[dict[str, Any]] = []
     pieces = 0
     for chunk, outcome in zip(planned, outcomes):
         if isinstance(outcome, BaseException):
             failed.append(chunk.index)
-            raw.append({"error": str(outcome)[:300]})
+            errors.append({"index": chunk.index, "message": str(outcome)[:300]})
+            raw.append(None)
             continue
         for _piece, result in outcome:
             pieces += 1
             raw.append(result.raw)
-            if isinstance(result.metadata.get("error"), dict) or not isinstance(result.data, dict):
+            error = result.metadata.get("error")
+            if isinstance(error, dict) or not isinstance(result.data, dict):
                 failed.append(chunk.index)
+                errors.append({"index": chunk.index, **(error if isinstance(error, dict) else
+                                                        {"message": "answer is not an object"})})
                 continue
             if result.metadata.get("truncated"):
                 truncated.append(chunk.index)
@@ -113,6 +119,7 @@ async def extract_tables(
                 "pieces": pieces,
                 "failed_chunk_indexes": failed,
                 "truncated_chunk_indexes": truncated,
+                "errors": errors,
             },
             "row_counts": {name: len(rows) for name, rows in out.items()},
         },

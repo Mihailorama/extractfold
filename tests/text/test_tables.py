@@ -77,4 +77,6 @@ async def test_a_failed_call_makes_the_result_invalid() -> None:
 
     assert result.valid is False
     assert result.metadata["chunking"]["failed_chunk_indexes"] == [0]
+    error = result.metadata["chunking"]["errors"][0]
+    assert (error["index"], error["stage"], error["model"]) == (0, "llm", "m1")
     assert result.data["tables"] == {"acts": [], "lines": []}
