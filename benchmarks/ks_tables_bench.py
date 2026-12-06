@@ -19,11 +19,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import http.client
 import json
 import os
 import re
+import ssl
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +57,7 @@ KEYS = {"acts": ("number",), "lines": ("act_number", "position"), "certificates"
 
 
 class Anthropic:
-    """Messages API over urllib, counting calls and tokens."""
+    """Messages API over http.client, counting calls and tokens."""
 
     def __init__(self, key: str) -> None:
         self.key, self.calls, self.tokens_in, self.tokens_out = key, 0, 0, 0
@@ -65,11 +66,14 @@ class Anthropic:
         body = json.dumps({"model": model, "max_tokens": 8000, "messages": [
             {"role": "user", "content": prompt}],
             "system": "You extract data from documents. Answer with JSON only."}).encode()
-        request = urllib.request.Request("https://api.anthropic.com/v1/messages", body, {
+        # Certificates are verified: the default context is passed explicitly.
+        connection = http.client.HTTPSConnection(  # nosemgrep: httpsconnection-detected
+            "api.anthropic.com", timeout=300, context=ssl.create_default_context())
+        connection.request("POST", "/v1/messages", body, {
             "x-api-key": self.key, "anthropic-version": "2023-06-01",
             "content-type": "application/json"})
-        with urllib.request.urlopen(request, timeout=300) as response:
-            answer = json.load(response)
+        answer = json.load(connection.getresponse())
+        connection.close()
         self.calls += 1
         self.tokens_in += answer["usage"]["input_tokens"]
         self.tokens_out += answer["usage"]["output_tokens"]
