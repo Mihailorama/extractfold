@@ -32,6 +32,7 @@ from extractfold.provenance import align_provenance, build_source_catalog
 from extractfold.quality import check_rows
 from extractfold.rules import check_rules, suggest_rules
 from extractfold.schema import SchemaConversionResult, infer_schema, template_to_schema
+from extractfold.tables import extract_tables, tables_schema
 from extractfold.text import extract_rows_chunked
 
 __version__ = "0.5.1"
@@ -61,6 +62,7 @@ __all__ = [
     "classify_document",
     "extract_entities",
     "extract_rows_chunked",
+    "extract_tables",
     "extract_tables_with_code",
     "infer_schema",
     "load_schema",
@@ -70,6 +72,7 @@ __all__ = [
     "reread_gaps",
     "shared_context",
     "suggest_rules",
+    "tables_schema",
     "template_to_schema",
     "validate_data",
 ]
