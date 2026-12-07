@@ -96,7 +96,7 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/mihailorama/extractfold"
+Homepage = "https://datatera.ai/extractfold"
 Documentation = "https://github.com/mihailorama/extractfold/tree/main/docs"
 Repository = "https://github.com/mihailorama/extractfold"
 Issues = "https://github.com/mihailorama/extractfold/issues"
