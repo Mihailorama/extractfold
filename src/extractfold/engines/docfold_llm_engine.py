@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from extractfold.engines._common import elapsed_ms, maybe_await
+from extractfold.engines._common import docfold_text, elapsed_ms, maybe_await
 from extractfold.engines.base import (
     ExtractionCapabilities,
     ExtractionEngine,
@@ -88,13 +88,4 @@ class DocfoldLLMEngine(ExtractionEngine):
             content = await maybe_await(self._docfold_runner(file_path, **kwargs))
             return str(content)
 
-        from docfold.engines.base import OutputFormat
-        from docfold.engines.router import EngineRouter
-
-        router = EngineRouter()
-        result = await router.process(
-            file_path,
-            output_format=OutputFormat.MARKDOWN,
-            engine_hint=self._docfold_engine,
-        )
-        return result.content
+        return await docfold_text(file_path, engine_hint=self._docfold_engine)
