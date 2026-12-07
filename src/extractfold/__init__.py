@@ -35,7 +35,7 @@ from extractfold.schema import SchemaConversionResult, infer_schema, template_to
 from extractfold.tables import extract_tables, tables_schema
 from extractfold.text import extract_rows_chunked
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 
 __all__ = [
     "BatchExtractionResult",
