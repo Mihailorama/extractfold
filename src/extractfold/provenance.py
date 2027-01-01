@@ -99,6 +99,9 @@ def align_provenance(
     ``unknown_refs``). Confidence starts from the model's, then: an empty value 0; no
     sources at least 0.2, sources at least 0.4; the value equal to a cited text 0.95,
     inside it 0.8, containing it 0.75, sharing 60% of its words 0.7.
+
+    The score ranks fields for review and is not a guaranteed probability. Measured error
+    rates per threshold: ``benchmarks/confidence_calibration_results.md``.
     """
     lookup = {str(entry["id"]): entry for entry in catalog}
     items = provenance if isinstance(provenance, list) else []

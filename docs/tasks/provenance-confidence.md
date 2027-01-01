@@ -31,6 +31,8 @@ sure the extraction is.
 - `extract_rows_chunked(source_catalog=)`: each chunk gets only the entries whose
   `start` falls inside it; provenance rows stay aligned with rows through de-duplication.
 
+[Measure and calibrate these scores on CORD v2](confidence-calibration.md).
+
 ## Affected Files
 - `src/extractfold/provenance.py` - new
 - `src/extractfold/engines/provider_router_engine.py` - catalog prompt, provenance result
