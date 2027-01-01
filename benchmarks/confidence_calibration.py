@@ -179,6 +179,25 @@ def read_records(path, split, model=None):
     return records
 
 
+def load_docs(data, split, limit=None):
+    """(receipt id, labels) per receipt of a split."""
+    docs = []
+    with (data / f"{split}.jsonl").open(encoding="utf-8") as file:
+        for index, line in enumerate(islice(file, limit)):
+            doc = json.loads(line)
+            meta = doc.get("meta", {})
+            own = meta.get("split", split)
+            if ("validation" if own == "valid" else own) != split:
+                raise ValueError("Receipt metadata disagrees with --split")
+            docs.append((meta.get("image_id", index), doc))
+    return docs
+
+
+def printed(doc):
+    """What the model saw, to find receipts that are in both splits."""
+    return tuple(block["text"] for block in receipt_blocks(doc))
+
+
 async def predict(args):
     previous = read_records(args.out, args.split, args.model) if args.out.exists() else {}
     engine = ProviderRouterEngine(model=args.model, provider_call=provider_call)
@@ -194,15 +213,8 @@ async def predict(args):
                 print(receipt, table, record["error"], file=sys.stderr)
             print(json.dumps(record, ensure_ascii=False), file=output, flush=True)
 
-    with (args.data / f"{args.split}.jsonl").open(encoding="utf-8") as file:
-        docs = [json.loads(line) for line in islice(file, args.limit)]
     jobs = []
-    for index, doc in enumerate(docs):
-        meta = doc.get("meta", {})
-        split = meta.get("split", args.split)
-        if ("validation" if split == "valid" else split) != args.split:
-            raise ValueError("Receipt metadata disagrees with --split")
-        receipt = meta.get("image_id", index)
+    for receipt, doc in load_docs(args.data, args.split, args.limit):
         for table in FIELDS:
             key = (receipt, table)
             if key not in previous or "error" in previous[key]:
@@ -213,14 +225,64 @@ async def predict(args):
 
 def matches(name, value, gold):
     def amount(text):
-        return bool(re.search("[-−]", text)), re.sub(r"\D", "", text)
+        """Sign and number. One or two digits after the last separator are decimals."""
+        digits = re.sub(r"[^\d.,]", "", text).strip(".,")
+        whole, cents = re.fullmatch(r"(.*?)(?:[.,](\d{1,2}))?", digits).groups()
+        whole = re.sub(r"\D", "", whole)
+        return bool(re.search("[-−]", text)), float(
+            f"{whole or 0}.{cents or 0}"
+        ) if digits else None
 
     if name != "name" and re.search(r"\d", value):
         return amount(value) == amount(gold)
     return value.casefold().split() == gold.casefold().split()
 
 
-def observations(records, clear_only=False):
+def align(record):
+    """Pair predicted and gold rows in order, maximising equal fields, then pairs.
+
+    Stored rows are paired by position, so one missed row would shift every later one.
+    """
+    rows = record["rows"]
+    predicted = rows[: record.get("predicted_rows", len(rows))]
+    gold = rows[: record.get("gold_rows", len(rows))]
+
+    def merge(i, j):
+        blank = {"value": "", "confidence": 0, "model_confidence": 0}
+        return {
+            name: {
+                **(predicted[i][name] if i is not None else blank),
+                "gold": gold[j][name]["gold"] if j is not None else "",
+            }
+            for name in (predicted[i] if i is not None else gold[j])
+        }
+
+    def similarity(i, j):
+        equal = 0
+        for name, f in merge(i, j).items():
+            value, truth = f["value"], f["gold"]
+            if value and truth and not isinstance(truth, (list, dict)):
+                equal += matches(name, str(value), str(truth))
+        return 1000 * equal + 1
+
+    best = {(0, 0): (0, [])}
+    for i in range(len(predicted) + 1):
+        for j in range(len(gold) + 1):
+            options = [best[0, 0]] if i == j == 0 else []
+            if i and j:
+                score, path = best[i - 1, j - 1]
+                options.append((score + similarity(i - 1, j - 1), [*path, (i - 1, j - 1)]))
+            if i:
+                score, path = best[i - 1, j]
+                options.append((score, [*path, (i - 1, None)]))
+            if j:
+                score, path = best[i, j - 1]
+                options.append((score, [*path, (None, j - 1)]))
+            best[i, j] = max(options, key=lambda option: option[0])
+    return [merge(i, j) for i, j in best[len(predicted), len(gold)][1]]
+
+
+def observations(records, skip_quantity=False):
     receipts = defaultdict(list)
     counts = dict(omitted=0, skipped=0, errors=0, menu_mismatches=0)
     for record in records:
@@ -229,12 +291,12 @@ def observations(records, clear_only=False):
             continue
         if record["table"] == "menu" and record.get("predicted_rows") != record.get("gold_rows"):
             counts["menu_mismatches"] += 1
-            if clear_only:  # one missed row shifts every later row
-                continue
         fields = receipts[record["receipt"]]
-        for row in record["rows"]:
+        for row in align(record):
             for name, f in row.items():
-                if clear_only and name == "item_quantity_total":  # CORD often leaves it unlabelled
+                if (
+                    skip_quantity and name == "item_quantity_total"
+                ):  # CORD often leaves it unlabelled
                     continue
                 if isinstance(f["gold"], (list, dict)):
                     counts["skipped"] += 1
@@ -355,14 +417,22 @@ def bootstrap(methods, results):
         results[name]["delta_ci"] = interval(row[i] - row[0] for row in draws)
 
 
-def report(fit_path, eval_path, clear_only=False):
-    fit = read_records(fit_path, "validation").values()
-    training, fit_counts = observations(fit, clear_only)
-    model = next(iter(fit))["model"]
-    test = read_records(eval_path, "test", model).values()
+def report(data, fit_path, eval_path, skip_quantity=False):
+    fit_docs, test_docs = (dict(load_docs(data, s)) for s in ("validation", "test"))
+    fit = read_records(fit_path, "validation")
+    model = next(iter(fit.values()))["model"]
+    test = read_records(eval_path, "test", model)
+    held_out_prints = {printed(doc) for doc in test_docs.values()}
+    duplicates = {i for i, doc in fit_docs.items() if printed(doc) in held_out_prints}
+    training, fit_counts = observations(
+        [r for r in fit.values() if r["receipt"] not in duplicates], skip_quantity
+    )
+    fit_counts["duplicates"] = len(duplicates)
+    held_out, counts = observations(test.values(), skip_quantity)
+    for c, docs, records in ((fit_counts, fit_docs, fit), (counts, test_docs, test)):
+        c["missing"] = len({(i, table) for i in docs for table in FIELDS} - set(records))
     mapping = isotonic((s, y) for fields in training.values() for s, _, y in fields)
     scores = list(mapping)
-    held_out, counts = observations(test, clear_only)
     methods = {"raw": [], "model": [], "calibrated": []}
     # Subprocesses finish in arbitrary order. Keep the seeded bootstrap reproducible.
     for receipt in sorted(held_out):
@@ -388,10 +458,14 @@ def print_report(data):
     print(
         f"Test | {data['model_id']} | {data['receipts']} receipts | {data['n']} scored | "
         f"{data['omitted']} omitted | {data['skipped']} structured gold skipped | "
-        f"{data['errors']} failed tables (validation failures: {data['fit_counts']['errors']})"
+        f"{data['errors']} failed and {data['missing']} missing tables"
     )
     print(
-        f"Menu aligned by position ({data['menu_mismatches']} count mismatches). "
+        f"Validation: {data['fit_counts']['errors']} failed and {data['fit_counts']['missing']} "
+        f"missing tables, {data['fit_counts']['duplicates']} receipts left out (also in test)."
+    )
+    print(
+        f"Menu rows aligned by content ({data['menu_mismatches']} count mismatches). "
         "Extra filled fields are wrong. Unpredicted scalar gold values count as omissions."
     )
     print(
@@ -433,13 +507,14 @@ def main(argv=None):
     pred.add_argument("--limit", type=int)
     pred.add_argument("--concurrency", type=int, default=4)
     rep = commands.add_parser("report")
+    rep.add_argument("--data", type=Path, required=True)
     rep.add_argument("--fit", type=Path, required=True)
     rep.add_argument("--eval", type=Path, required=True)
     rep.add_argument("--json", type=Path)
     rep.add_argument(
-        "--clear-only",
+        "--skip-quantity",
         action="store_true",
-        help="drop menus with a different row count and the often unlabelled item_quantity_total",
+        help="leave out item_quantity_total, which CORD often does not label",
     )
     args = parser.parse_args(argv)
     try:
@@ -454,7 +529,7 @@ def main(argv=None):
                 and any(args.json.samefile(p) for p in (args.fit, args.eval))
             ):
                 parser.error("--json would overwrite predictions")
-            data = report(args.fit, args.eval, args.clear_only)
+            data = report(args.data, args.fit, args.eval, args.skip_quantity)
             print_report(data)
             if args.json:
                 args.json.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

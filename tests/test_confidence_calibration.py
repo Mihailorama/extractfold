@@ -60,6 +60,10 @@ def test_comparison_preserves_sign_and_text():
     assert not bench.matches("price", "oops", "")
     assert bench.matches("name", " Iced   TEA ", "iced tea")
     assert not bench.matches("name", "Tea 2", "Coffee 2")
+    assert not bench.matches("count", "1.0", "10")
+    assert not bench.matches("price", "12.34", "1234")
+    assert bench.matches("price", "1,234.50", "1.234,5")
+    assert bench.matches("count", "2.00", "x2")
 
 
 def test_wilson_and_weighted_pav():
@@ -133,73 +137,98 @@ def test_resume_through_router(tmp_path, monkeypatch):
     assert menu["rows"][1]["name"]["gold"] == ""
 
 
-def test_report_uses_held_out_receipts(tmp_path):
-    def record(split, receipt_id, value, gold):
-        field = {"value": value, "gold": gold, "confidence": 0.8, "model_confidence": 0.5}
-        return {
-            "split": split,
-            "receipt": receipt_id,
-            "model": "test-model",
-            "table": "menu",
-            "rows": [
-                {
-                    "name": field,
-                    "price": dict(field, gold=["ambiguous"]),
-                    "count": dict(field, value="", gold="1"),
-                }
-            ],
-        }
+def field(value, gold, score=0.8, own=0.5):
+    return {"value": value, "gold": gold, "confidence": score, "model_confidence": own}
 
-    fit, test, out = (tmp_path / f for f in ("fit", "test", "report"))
-    fit.write_text(json.dumps(record("validation", 1, "Tea", "Tea")))
-    right = record("test", 1, "Tea", "Tea")
-    wrong = record("test", 2, "Tea", "Milk")
-    # Both tables and every field on a receipt have the same outcome.
-    totals = [
-        dict(
-            r,
-            table="totals",
-            rows=[{name: r["rows"][0]["name"] for name in bench.FIELDS["totals"]}],
-        )
-        for r in (right, wrong)
+
+def write_data(path, split, texts):
+    docs = [
+        {"meta": {"image_id": i}, "valid_line": [{"words": [word(text, 1, 0, 0)]}]}
+        for i, text in texts.items()
     ]
-    test.write_text("\n".join(map(json.dumps, [right, wrong, wrong, *totals])))
-    bench.main(["report", "--fit", str(fit), "--eval", str(test), "--json", str(out)])
+    (path / f"{split}.jsonl").write_text("\n".join(map(json.dumps, docs)))
+
+
+def test_report_uses_held_out_receipts(tmp_path, capsys):
+    def record(split, receipt_id, table, right):
+        rows = [{name: field("Tea", "Tea" if right else "Milk") for name in bench.FIELDS[table]}]
+        if table == "menu":
+            rows[0]["price"]["gold"] = ["ambiguous"]
+            rows[0]["count"] = field("", "1")
+        return dict(split=split, receipt=receipt_id, model="test-model", table=table, rows=rows)
+
+    write_data(tmp_path, "validation", {1: "a", 2: "same print"})
+    write_data(tmp_path, "test", {1: "b", 2: "same print"})
+    fit, test, out = (tmp_path / f for f in ("fit", "eval", "report"))
+    # Receipt 2 is also a test receipt. Used for fitting, it would halve the fitted score.
+    fitting = [record("validation", i, t, i == 1) for i in (1, 2) for t in bench.FIELDS]
+    fit.write_text("\n".join(map(json.dumps, fitting)))
+    held_out = [record("test", i, t, i == 1) for i in (1, 2) for t in bench.FIELDS]
+    test.write_text("\n".join(map(json.dumps, held_out)))
+    args = ["report", "--data", str(tmp_path), "--fit", str(fit), "--json", str(out), "--eval"]
+    bench.main([*args, str(test)])
     data = json.loads(out.read_text())
+    assert data["fit_counts"]["duplicates"] == 1
     assert data["omitted"] == data["skipped"] == data["receipts"] == 2
-    assert data["n"] == 20
+    assert data["n"] == 22 and data["missing"] == 0
     assert data["raw"]["ece"] == pytest.approx(0.3)
     assert data["model"]["ece"] == 0
     assert data["calibrated"]["ece"] == 0.5
-    assert data["calibrated"]["ece_ci"] == [0, 1]
+    # An interrupted run must not look complete.
+    test.write_text("\n".join(map(json.dumps, held_out[:3])))
+    bench.main([*args, str(test)])
+    assert json.loads(out.read_text())["missing"] == 1
+    assert "1 missing" in capsys.readouterr().out
+    for bad in (fit, out):
+        with pytest.raises(SystemExit):
+            bench.main([*args, str(bad)])
     with pytest.raises(SystemExit):
-        bench.main(["report", "--fit", str(fit), "--eval", str(fit)])
-    with pytest.raises(SystemExit):
-        bench.main(["report", "--fit", str(fit), "--eval", str(test), "--json", str(test)])
+        bench.main([*args[:-2], str(test), "--eval", str(test)])
     # A later success with the same image ID cannot hide a validation record.
     test.write_text(fit.read_text() + "\n" + test.read_text())
     with pytest.raises(SystemExit):
-        bench.main(["report", "--fit", str(fit), "--eval", str(test)])
+        bench.main([*args, str(test)])
 
 
-def test_clear_labels_drop_shifted_menus_and_unlabelled_quantity():
-    def field(value, gold):
-        return {"value": value, "gold": gold, "confidence": 0.9, "model_confidence": 0.9}
+def test_bootstrap_keeps_a_receipt_together():
+    # Each receipt holds one right and one wrong field, so every whole-receipt draw has the
+    # same error. Resampling fields or tables separately would widen both intervals.
+    raw = [[(0.9, True), (0.9, False)]] * 20
+    other = [[(0.5, True), (0.5, False)]] * 20
+    results = {"raw": {"ece": 0.4}, "other": {"ece": 0.0}}
+    bench.bootstrap({"raw": raw, "other": other}, results)
+    assert results["raw"]["ece_ci"] == pytest.approx((0.4, 0.4))
+    assert results["other"]["delta_ci"] == pytest.approx((-0.4, -0.4))
 
-    records = [
-        {
-            "receipt": 1,
-            "table": "totals",
-            "rows": [{"total_price": field("5", "5"), "item_quantity_total": field("1", "")}],
-        },
-        {
-            "receipt": 1,
-            "table": "menu",
-            "predicted_rows": 2,
-            "gold_rows": 1,
-            "rows": [{"name": field("tea", "milk")}],
-        },
-    ]
-    assert bench.observations(records)[1]["n"] == 3
-    receipts, counts = bench.observations(records, clear_only=True)
-    assert counts["n"] == 1 and receipts[1] == [(0.9, 0.9, True)]
+
+def test_menu_rows_align_by_content():
+    def menu(predicted, gold):
+        size = max(len(predicted), len(gold))
+        predicted += [""] * (size - len(predicted))
+        gold += [""] * (size - len(gold))
+        rows = [{"name": field(v, g)} for v, g in zip(predicted, gold)]
+        return rows
+
+    rows = menu(["tea", "pie"], ["tea", "milk", "pie"])
+    record = dict(receipt=1, table="menu", rows=rows, predicted_rows=2, gold_rows=3)
+    receipts, counts = bench.observations([record])
+    assert [ok for _, _, ok in receipts[1]] == [True, True]
+    assert counts["omitted"] == 1 and counts["menu_mismatches"] == 1
+
+    rows = menu(["extra", "tea"], ["tea"])
+    record = dict(receipt=1, table="menu", rows=rows, predicted_rows=2, gold_rows=1)
+    receipts, counts = bench.observations([record])
+    assert [ok for _, _, ok in receipts[1]] == [False, True] and counts["omitted"] == 0
+
+    # A misread row is one wrong value, not a wrong value plus an omission.
+    rows = menu(["tea", "mlik", "pie"], ["tea", "milk", "pie"])
+    record = dict(receipt=1, table="menu", rows=rows, predicted_rows=3, gold_rows=3)
+    receipts, counts = bench.observations([record])
+    assert [ok for _, _, ok in receipts[1]] == [True, False, True] and counts["omitted"] == 0
+
+
+def test_quantity_can_be_left_out():
+    rows = [{"total_price": field("5", "5"), "item_quantity_total": field("1", "")}]
+    records = [{"receipt": 1, "table": "totals", "rows": rows}]
+    assert bench.observations(records)[1]["n"] == 2
+    assert bench.observations(records, skip_quantity=True)[1]["n"] == 1

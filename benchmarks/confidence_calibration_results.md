@@ -1,45 +1,47 @@
 # Per-field confidence on CORD v2 receipts
 
 Measured 2027-01-01 with `claude-haiku-5-5` and `benchmarks/confidence_calibration.py`
-(EXTRACTFOL-27). Data: CORD v2, CC BY 4.0, https://github.com/clovaai/cord, 100 validation
-receipts to fit and 100 test receipts to measure. 400 extraction calls, none failed after one retry.
+(EXTRACTFOL-27). Data: CORD v2, CC BY 4.0, https://github.com/clovaai/cord. 100 validation
+receipts to fit, 100 test receipts to measure. Two validation receipts print the same text as
+test receipts and are left out of fitting. 402 extraction attempts: 2 failed and succeeded on
+retry, so all 400 tables are present.
 
-## Wrong fields that pass a 0.90 threshold (test split)
+## Wrong fields that pass a review threshold (test split, rule score)
 
-| Count | Filled fields | Sent to review | Pass unreviewed | Wrong among those that pass |
-| --- | --- | --- | --- | --- |
-| Every field | 1,233 | 9.3% | 1,118 | 105 (9.4%) |
-| Clear labels only (`--clear-only`) | 1,066 | 7.4% | 987 | 31 (3.1%) |
+| Count | Scored filled fields | Threshold | Sent to review | Pass unreviewed | Wrong among those that pass |
+| --- | --- | --- | --- | --- | --- |
+| Every field | 1,233 | 0.90 | 9.3% | 1,118 | 77 (6.9%) |
+| Every field | 1,233 | 0.95 | 26.0% | 912 | 52 (5.7%) |
+| Every field | 1,233 | 0.96 | 64.9% | 433 | 2 (0.5%) |
+| Without `item_quantity_total` | 1,176 | 0.90 | 7.8% | 1,084 | 68 (6.3%) |
 
-"Clear labels only" drops two things that say little about confidence: menus where the model
-found a different number of rows (rows are matched by position, so one missed row makes every
-later row look wrong), and `item_quantity_total`, which CORD often leaves unlabelled. This
-second count was added after looking at the errors, including those of the test split. The true
-rate for these receipts lies between the two rows: a missed or split row is a real error, but
-only once.
+"Wrong" means different from the CORD label. The second count is a sensitivity check added
+after looking at the errors, test split included: CORD often leaves `item_quantity_total`
+unlabelled. Of the 77 wrong fields, 58 are values where CORD has no label: extra rows, real
+extraction errors, or gaps in the labels. Nobody checked them against the receipt images.
 
-A 0.91 threshold sends 23% of the clear fields to review and lets 23 wrong ones pass.
+Menu rows are paired in order so that as many fields as possible agree, which favours the
+model slightly.
 
 ## Calibration error (ECE, 95% interval over receipts)
 
-| Score | Every field | Clear labels only |
+| Score | Every field | Without `item_quantity_total` |
 | --- | --- | --- |
-| Rule score in `provenance.py` | 0.060 [0.020, 0.115] | 0.016 [0.009, 0.033] |
-| The model's own number | 0.063 [0.024, 0.117] | 0.025 [0.014, 0.042] |
-| Fitted mapping | 0.022 [0.013, 0.068] | 0.017 [0.004, 0.035] |
+| Rule score in `provenance.py` | 0.034 [0.012, 0.072] | 0.023 [0.010, 0.060] |
+| The model's own number | 0.036 [0.017, 0.075] | 0.028 [0.016, 0.067] |
+| Fitted mapping | 0.029 [0.017, 0.057] | 0.024 [0.016, 0.057] |
 
 - The fitted mapping is not shown to be better than the rule score: the interval of the change
-  includes zero in both counts ([-0.056, +0.019] and [-0.027, +0.019]). No mapping is shipped.
-- The rule score is not shown to be better than the model's own number either. Its value is the
-  resolved source location.
+  includes zero in both counts ([-0.036, +0.035] and [-0.015, +0.024]). No mapping is shipped.
+- The rule score is not shown to be better calibrated than the model's own number either
+  (model minus rule [-0.005, +0.013] and [-0.005, +0.014]).
 
 ## What confidence does not catch
 
-- Values the model left empty: 28 on every field, 17 on clear labels.
-- Missed rows. 8 of 100 test menus had a different row count. Use the row count checks for that.
+- 23 labelled values with no returned value: left empty, or in a row that was not returned.
+- Different row counts: 8 of 100 test menus. Confidence is per field, so check row counts separately.
 
 ## Limits
 
-- One model, receipts only. Other models and document types need their own run.
+- One model, one run, receipts only. Other models and document types need their own run.
 - The text is CORD's transcription, so OCR errors are not included.
-- CORD labels have errors and gaps of their own, some "wrong" fields are right.

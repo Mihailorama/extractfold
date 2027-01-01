@@ -34,8 +34,9 @@ For 95% intervals on ECE and its change from raw ECE, draw 2,000 bootstrap
 samples of whole test receipts with replacement. Keep both tables together,
 use the same draws across methods and hold the validation fit fixed.
 At each threshold review scores strictly below it. Count errors at or above it.
-`report --clear-only` repeats the count without menus whose row count differs and without
-`item_quantity_total`, which CORD often leaves unlabelled.
+`report --skip-quantity` repeats the count without `item_quantity_total`, which CORD often
+leaves unlabelled. Validation receipts that print the same text as a test receipt are left
+out of fitting. Tables absent from a prediction file are counted as missing.
 
 ## Affected Files
 
@@ -69,16 +70,17 @@ for split in validation test; do
   nice -n 10 python benchmarks/confidence_calibration.py predict --data "$DATA" \
     --split "$split" --model "$MODEL" --out "$DATA/$split.pred.jsonl"
 done
-nice -n 10 python benchmarks/confidence_calibration.py report \
+nice -n 10 python benchmarks/confidence_calibration.py report --data "$DATA" \
   --fit "$DATA/validation.pred.jsonl" --eval "$DATA/test.pred.jsonl" --json "$DATA/report.json"
 ```
 
 ## Edge Cases
 
-Compare amounts and quantities by digits and sign. Compare names after case
-folding and whitespace normalization. Match top-level menu rows by position.
-Count each filled field on an extra row as wrong. Missing rows contribute omissions for each nonempty scalar
-gold value. A middle insertion or deletion can therefore shift later comparisons.
+Compare amounts and quantities by sign and number: one or two digits after the last
+separator are decimals, other separators group thousands. Compare names after case folding
+and whitespace normalization. Pair menu rows in order by dynamic programming, maximizing
+equal fields first and pairs second. Count each filled field on an extra row as wrong.
+Unpaired gold rows contribute omissions for each nonempty scalar value.
 Skip list and object gold fields and count them separately. Missing confidence
 defaults to zero. Missing values never enter the threshold denominator.
 
