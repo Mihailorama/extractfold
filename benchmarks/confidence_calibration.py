@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import random
@@ -198,6 +199,19 @@ def printed(doc):
     return tuple(block["text"] for block in receipt_blocks(doc))
 
 
+def fingerprint(doc):
+    return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def check_source(path, records, docs):
+    """Refuse predictions that were not made from exactly these receipts."""
+    for (receipt, table), record in records.items():
+        if receipt not in docs or table not in FIELDS:
+            raise ValueError(f"{path}: {receipt} {table} is not in --data")
+        if record.get("source") != fingerprint(docs[receipt]):
+            raise ValueError(f"{path}: {receipt} {table} was made from different data")
+
+
 async def predict(args):
     previous = read_records(args.out, args.split, args.model) if args.out.exists() else {}
     engine = ProviderRouterEngine(model=args.model, provider_call=provider_call)
@@ -205,6 +219,7 @@ async def predict(args):
 
     async def run(doc, receipt, table):
         record = {"receipt": receipt, "table": table, "split": args.split, "model": args.model}
+        record["source"] = fingerprint(doc)
         async with semaphore:
             try:
                 record.update(await extract_table(engine, doc, table))
@@ -213,6 +228,7 @@ async def predict(args):
                 print(receipt, table, record["error"], file=sys.stderr)
             print(json.dumps(record, ensure_ascii=False), file=output, flush=True)
 
+    check_source(args.out, previous, dict(load_docs(args.data, args.split)))
     jobs = []
     for receipt, doc in load_docs(args.data, args.split, args.limit):
         for table in FIELDS:
@@ -226,9 +242,9 @@ async def predict(args):
 def matches(name, value, gold):
     def amount(text):
         """Sign and number. One or two digits after the last separator are decimals."""
-        if re.search(r"\d\s*[^\d\s.,]+\s*\d", text):  # "1/2", "3 x 4": not one number
-            return text.casefold().split()
         text = re.sub(r"[^\W\d_]+\.?", "", text)  # "Rp." and the like
+        if len(re.findall(r"[\d.,]*\d[\d.,]*", text)) != 1:  # "1/2", "1.00 2.00": not one number
+            return text.split()
         digits = re.sub(r"[^\d.,]", "", text).rstrip(".,")
         whole, cents = re.fullmatch(r"(.*?)(?:[.,](\d{1,2}))?", digits).groups()
         whole = re.sub(r"\D", "", whole)
@@ -428,11 +444,15 @@ def bootstrap(methods, results):
 def report(data, fit_path, eval_path, skip_quantity=False):
     fit_docs, test_docs = (dict(load_docs(data, s)) for s in ("validation", "test"))
     fit = read_records(fit_path, "validation")
-    model = next(iter(fit.values()))["model"]
-    test = read_records(eval_path, "test", model)
+    test = read_records(eval_path, "test", next((r["model"] for r in fit.values()), None))
+    status = []
     for path, docs, records in ((fit_path, fit_docs, fit), (eval_path, test_docs, test)):
-        if {receipt for receipt, _ in records} - set(docs):
-            raise ValueError(f"{path} has receipts that are not in --data")
+        check_source(path, records, docs)
+        missing = len(docs) * len(FIELDS) - len(records)
+        if not records:
+            raise ValueError(f"{path} is empty: {missing} missing tables")
+        status.append({"missing": missing, "errors": sum("error" in r for r in records.values())})
+    model = next(iter(fit.values()))["model"]
     held_out_prints = {printed(doc) for doc in test_docs.values()}
     duplicates = {i for i, doc in fit_docs.items() if printed(doc) in held_out_prints}
     training, fit_counts = observations(
@@ -440,8 +460,9 @@ def report(data, fit_path, eval_path, skip_quantity=False):
     )
     fit_counts["duplicates"] = len(duplicates)
     held_out, counts = observations(test.values(), skip_quantity)
-    for c, docs, records in ((fit_counts, fit_docs, fit), (counts, test_docs, test)):
-        c["missing"] = len({(i, table) for i in docs for table in FIELDS} - set(records))
+    # Completeness covers every receipt, also those left out of fitting.
+    fit_counts.update(status[0])
+    counts.update(status[1])
     mapping = isotonic((s, y) for fields in training.values() for s, _, y in fields)
     scores = list(mapping)
     methods = {"raw": [], "model": [], "calibrated": []}

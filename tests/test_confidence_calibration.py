@@ -67,6 +67,8 @@ def test_comparison_preserves_sign_and_text():
     assert bench.matches("price", "Rp.5.000", "5,000")
     assert not bench.matches("price", ".50", "50")
     assert not bench.matches("count", "1/2", "12")
+    assert not bench.matches("price", "1 + .50", "1.50")
+    assert not bench.matches("price", "1.00 2.00", "1002.00")
 
 
 def test_wilson_and_weighted_pav():
@@ -138,6 +140,12 @@ def test_resume_through_router(tmp_path, monkeypatch):
     assert not menu["rows"][0]["name"]["cited"]
     assert menu["rows"][0]["name"]["confidence"] == 0.2
     assert menu["rows"][1]["name"]["gold"] == ""
+    # Resuming on changed receipts must not mix old and new answers.
+    changed = receipt()
+    changed["valid_line"][1]["words"][0]["text"] = "Milk"
+    (tmp_path / "test.jsonl").write_text(json.dumps(changed) + "\n")
+    with pytest.raises(SystemExit):
+        bench.main(args)
 
 
 def field(value, gold, score=0.8, own=0.5):
@@ -150,6 +158,7 @@ def write_data(path, split, texts):
         for i, text in texts.items()
     ]
     (path / f"{split}.jsonl").write_text("\n".join(map(json.dumps, docs)))
+    return {doc["meta"]["image_id"]: bench.fingerprint(doc) for doc in docs}
 
 
 def test_report_uses_held_out_receipts(tmp_path, capsys):
@@ -158,10 +167,20 @@ def test_report_uses_held_out_receipts(tmp_path, capsys):
         if table == "menu":
             rows[0]["price"]["gold"] = ["ambiguous"]
             rows[0]["count"] = field("", "1")
-        return dict(split=split, receipt=receipt_id, model="test-model", table=table, rows=rows)
+        source = sources[split].get(receipt_id, "")
+        return dict(
+            split=split,
+            receipt=receipt_id,
+            model="test-model",
+            table=table,
+            source=source,
+            rows=rows,
+        )
 
-    write_data(tmp_path, "validation", {1: "a", 2: "same print"})
-    write_data(tmp_path, "test", {1: "b", 2: "same print"})
+    sources = {
+        "validation": write_data(tmp_path, "validation", {1: "a", 2: "same print"}),
+        "test": write_data(tmp_path, "test", {1: "b", 2: "same print"}),
+    }
     fit, test, out = (tmp_path / f for f in ("fit", "eval", "report"))
     # Receipt 2 is also a test receipt. Used for fitting, it would halve the fitted score.
     fitting = [record("validation", i, t, i == 1) for i in (1, 2) for t in bench.FIELDS]
@@ -182,10 +201,26 @@ def test_report_uses_held_out_receipts(tmp_path, capsys):
     bench.main([*args, str(test)])
     assert json.loads(out.read_text())["missing"] == 1
     assert "1 missing" in capsys.readouterr().out
-    # Predictions for receipts outside the data would escape the duplicate check.
-    test.write_text("\n".join(map(json.dumps, [*held_out, record("test", 9, "menu", True)])))
+    # Predictions that do not belong to the data would escape the duplicate check.
+    for stray in (
+        record("test", 9, "menu", True),
+        dict(held_out[0], table="wrong"),
+        dict(held_out[0], source="changed"),
+    ):
+        test.write_text("\n".join(map(json.dumps, [*held_out, stray])))
+        with pytest.raises(SystemExit):
+            bench.main([*args, str(test)])
+    test.write_text("")
     with pytest.raises(SystemExit):
         bench.main([*args, str(test)])
+    assert "4 missing" in capsys.readouterr().err
+    # A failed table counts even when its receipt is left out of fitting.
+    failed = {k: v for k, v in fitting[2].items() if k != "rows"} | {"error": "timeout"}
+    test.write_text("\n".join(map(json.dumps, held_out)))
+    fit.write_text("\n".join(map(json.dumps, [*fitting[:2], failed, fitting[3]])))
+    bench.main([*args, str(test)])
+    assert json.loads(out.read_text())["fit_counts"]["errors"] == 1
+    fit.write_text("\n".join(map(json.dumps, fitting)))
     test.write_text("\n".join(map(json.dumps, held_out)))
     source = tmp_path / "test.jsonl"
     before = source.read_text()
@@ -208,13 +243,14 @@ def test_bootstrap_keeps_both_tables_of_a_receipt_together(tmp_path):
     # has the same error. Drawing tables or fields separately would widen both intervals.
     files = {}
     for split in ("validation", "test"):
-        write_data(tmp_path, split, {i: f"{split} {i}" for i in range(10)})
+        sources = write_data(tmp_path, split, {i: f"{split} {i}" for i in range(10)})
         records = [
             dict(
                 split=split,
                 receipt=i,
                 model="test-model",
                 table=table,
+                source=sources[i],
                 rows=[{n: field("Tea", "Tea" if table == "totals" else "Milk") for n in names}],
             )
             for i in range(10)
@@ -225,6 +261,41 @@ def test_bootstrap_keeps_both_tables_of_a_receipt_together(tmp_path):
     data = bench.report(tmp_path, files["validation"], files["test"])
     assert data["raw"]["ece_ci"] == pytest.approx([data["raw"]["ece"]] * 2)
     assert data["model"]["delta_ci"] == pytest.approx([data["model"]["delta_vs_raw"]] * 2)
+
+
+def test_bootstrap_pairs_methods_on_the_same_receipts():
+    # Identical scores on receipts that differ: the paired difference is always zero, and
+    # breaking the pairing spreads it.
+    raw = [[(0.9, i % 2 == 0)] for i in range(20)]
+    results = {"raw": {"ece": 0.4}, "same": {"ece": 0.4}}
+    bench.bootstrap({"raw": raw, "same": list(raw)}, results)
+    assert results["same"]["delta_ci"] == (0, 0)
+    bench.bootstrap({"raw": raw, "same": raw[::2] + raw[1::2]}, results)
+    assert results["same"]["delta_ci"] != (0, 0)
+
+
+def test_report_keeps_methods_in_receipt_order(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(bench, "bootstrap", lambda methods, results: seen.update(methods))
+    files = {}
+    for split in ("validation", "test"):
+        sources = write_data(tmp_path, split, {i: f"{split} {i}" for i in range(4)})
+        records = [
+            dict(
+                split=split,
+                receipt=i,
+                model="m",
+                table="menu",
+                source=sources[i],
+                rows=[{"name": field("Tea", "Tea", 0.5 + i / 10, i / 10)}],
+            )
+            for i in (2, 0, 3, 1)
+        ]
+        files[split] = tmp_path / f"{split}.predictions"
+        files[split].write_text("\n".join(map(json.dumps, records)))
+    bench.report(tmp_path, files["validation"], files["test"])
+    assert [r[0][0] for r in seen["raw"]] == [0.5, 0.6, 0.7, 0.8]
+    assert [r[0][0] for r in seen["model"]] == [0, 0.1, 0.2, 0.3]
 
 
 def test_menu_rows_align_by_content():

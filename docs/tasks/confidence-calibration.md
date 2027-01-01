@@ -37,6 +37,8 @@ At each threshold review scores strictly below it. Count errors at or above it.
 `report --skip-quantity` repeats the count without `item_quantity_total`, which CORD often
 leaves unlabelled. Validation receipts that print the same text as a test receipt are left
 out of fitting. Tables absent from a prediction file are counted as missing.
+Each prediction stores a fingerprint of its receipt. Resume and report refuse a file made
+from different data.
 
 ## Affected Files
 
