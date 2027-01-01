@@ -3,7 +3,8 @@
 Measured 2027-01-01 with `claude-haiku-5-5` and `benchmarks/confidence_calibration.py`
 (EXTRACTFOL-27). Data: CORD v2, CC BY 4.0, https://github.com/clovaai/cord. 100 validation
 receipts to fit, 100 test receipts to measure. Two validation receipts print the same text as
-test receipts and are left out of fitting. 402 extraction attempts: 2 failed and succeeded on
+test receipts and are left out of fitting. Two other validation receipts print the same text
+as each other and both count. 402 extraction attempts: 2 failed and succeeded on
 retry, so all 400 tables are present.
 
 ## Wrong fields that pass a review threshold (test split, rule score)
@@ -17,11 +18,15 @@ retry, so all 400 tables are present.
 
 "Wrong" means different from the CORD label. The second count is a sensitivity check added
 after looking at the errors, test split included: CORD often leaves `item_quantity_total`
-unlabelled. Of the 77 wrong fields, 58 are values where CORD has no label: extra rows, real
-extraction errors, or gaps in the labels. Nobody checked them against the receipt images.
+unlabelled.
+
+Of the 77 wrong fields, 19 differ from a labelled value and 58 have no matching top-level
+label. 37 of those 58 are values CORD labels inside a parent item (`menu.sub`): the model
+copied them correctly and returned them as rows of their own. The other 21 are extraction
+errors or gaps in the labels. Nobody checked them against the receipt images.
 
 Menu rows are paired in order so that as many fields as possible agree, which favours the
-model slightly.
+model. Pairing them by position instead gives 105 wrong fields at 0.90 and 15 at 0.96.
 
 ## Calibration error (ECE, 95% interval over receipts)
 

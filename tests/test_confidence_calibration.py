@@ -64,6 +64,9 @@ def test_comparison_preserves_sign_and_text():
     assert not bench.matches("price", "12.34", "1234")
     assert bench.matches("price", "1,234.50", "1.234,5")
     assert bench.matches("count", "2.00", "x2")
+    assert bench.matches("price", "Rp.5.000", "5,000")
+    assert not bench.matches("price", ".50", "50")
+    assert not bench.matches("count", "1/2", "12")
 
 
 def test_wilson_and_weighted_pav():
@@ -179,6 +182,16 @@ def test_report_uses_held_out_receipts(tmp_path, capsys):
     bench.main([*args, str(test)])
     assert json.loads(out.read_text())["missing"] == 1
     assert "1 missing" in capsys.readouterr().out
+    # Predictions for receipts outside the data would escape the duplicate check.
+    test.write_text("\n".join(map(json.dumps, [*held_out, record("test", 9, "menu", True)])))
+    with pytest.raises(SystemExit):
+        bench.main([*args, str(test)])
+    test.write_text("\n".join(map(json.dumps, held_out)))
+    source = tmp_path / "test.jsonl"
+    before = source.read_text()
+    with pytest.raises(SystemExit):
+        bench.main([*args[:-2], str(source), "--eval", str(test)])
+    assert source.read_text() == before
     for bad in (fit, out):
         with pytest.raises(SystemExit):
             bench.main([*args, str(bad)])
@@ -190,15 +203,28 @@ def test_report_uses_held_out_receipts(tmp_path, capsys):
         bench.main([*args, str(test)])
 
 
-def test_bootstrap_keeps_a_receipt_together():
-    # Each receipt holds one right and one wrong field, so every whole-receipt draw has the
-    # same error. Resampling fields or tables separately would widen both intervals.
-    raw = [[(0.9, True), (0.9, False)]] * 20
-    other = [[(0.5, True), (0.5, False)]] * 20
-    results = {"raw": {"ece": 0.4}, "other": {"ece": 0.0}}
-    bench.bootstrap({"raw": raw, "other": other}, results)
-    assert results["raw"]["ece_ci"] == pytest.approx((0.4, 0.4))
-    assert results["other"]["delta_ci"] == pytest.approx((-0.4, -0.4))
+def test_bootstrap_keeps_both_tables_of_a_receipt_together(tmp_path):
+    # Totals are all right and menus all wrong on every receipt, so each whole-receipt draw
+    # has the same error. Drawing tables or fields separately would widen both intervals.
+    files = {}
+    for split in ("validation", "test"):
+        write_data(tmp_path, split, {i: f"{split} {i}" for i in range(10)})
+        records = [
+            dict(
+                split=split,
+                receipt=i,
+                model="test-model",
+                table=table,
+                rows=[{n: field("Tea", "Tea" if table == "totals" else "Milk") for n in names}],
+            )
+            for i in range(10)
+            for table, names in bench.FIELDS.items()
+        ]
+        files[split] = tmp_path / f"{split}.predictions"
+        files[split].write_text("\n".join(map(json.dumps, records)))
+    data = bench.report(tmp_path, files["validation"], files["test"])
+    assert data["raw"]["ece_ci"] == pytest.approx([data["raw"]["ece"]] * 2)
+    assert data["model"]["delta_ci"] == pytest.approx([data["model"]["delta_vs_raw"]] * 2)
 
 
 def test_menu_rows_align_by_content():
@@ -225,6 +251,16 @@ def test_menu_rows_align_by_content():
     record = dict(receipt=1, table="menu", rows=rows, predicted_rows=3, gold_rows=3)
     receipts, counts = bench.observations([record])
     assert [ok for _, _, ok in receipts[1]] == [True, False, True] and counts["omitted"] == 0
+
+
+def test_numeric_zero_takes_part_in_alignment():
+    rows = [
+        {"name": field("X", "A"), "price": field(0, "0")},
+        {"name": field("", "B"), "price": field("", "5")},
+    ]
+    record = dict(receipt=1, table="menu", rows=rows, predicted_rows=1, gold_rows=2)
+    receipts, _ = bench.observations([record])
+    assert [ok for _, _, ok in receipts[1]] == [False, True]
 
 
 def test_quantity_can_be_left_out():

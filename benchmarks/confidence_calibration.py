@@ -226,7 +226,10 @@ async def predict(args):
 def matches(name, value, gold):
     def amount(text):
         """Sign and number. One or two digits after the last separator are decimals."""
-        digits = re.sub(r"[^\d.,]", "", text).strip(".,")
+        if re.search(r"\d\s*[^\d\s.,]+\s*\d", text):  # "1/2", "3 x 4": not one number
+            return text.casefold().split()
+        text = re.sub(r"[^\W\d_]+\.?", "", text)  # "Rp." and the like
+        digits = re.sub(r"[^\d.,]", "", text).rstrip(".,")
         whole, cents = re.fullmatch(r"(.*?)(?:[.,](\d{1,2}))?", digits).groups()
         whole = re.sub(r"\D", "", whole)
         return bool(re.search("[-−]", text)), float(
@@ -236,6 +239,10 @@ def matches(name, value, gold):
     if name != "name" and re.search(r"\d", value):
         return amount(value) == amount(gold)
     return value.casefold().split() == gold.casefold().split()
+
+
+def filled(value):
+    return "" if value is None else str(value).strip()
 
 
 def align(record):
@@ -260,9 +267,11 @@ def align(record):
     def similarity(i, j):
         equal = 0
         for name, f in merge(i, j).items():
-            value, truth = f["value"], f["gold"]
-            if value and truth and not isinstance(truth, (list, dict)):
-                equal += matches(name, str(value), str(truth))
+            if isinstance(f["gold"], (list, dict)):
+                continue
+            value, truth = filled(f["value"]), filled(f["gold"])
+            if value and truth:
+                equal += matches(name, value, truth)
         return 1000 * equal + 1
 
     best = {(0, 0): (0, [])}
@@ -301,8 +310,7 @@ def observations(records, skip_quantity=False):
                 if isinstance(f["gold"], (list, dict)):
                     counts["skipped"] += 1
                     continue
-                value = "" if f["value"] is None else str(f["value"]).strip()
-                gold = "" if f["gold"] is None else str(f["gold"]).strip()
+                value, gold = filled(f["value"]), filled(f["gold"])
                 if not value:
                     counts["omitted"] += bool(gold)
                     continue
@@ -422,6 +430,9 @@ def report(data, fit_path, eval_path, skip_quantity=False):
     fit = read_records(fit_path, "validation")
     model = next(iter(fit.values()))["model"]
     test = read_records(eval_path, "test", model)
+    for path, docs, records in ((fit_path, fit_docs, fit), (eval_path, test_docs, test)):
+        if {receipt for receipt, _ in records} - set(docs):
+            raise ValueError(f"{path} has receipts that are not in --data")
     held_out_prints = {printed(doc) for doc in test_docs.values()}
     duplicates = {i for i, doc in fit_docs.items() if printed(doc) in held_out_prints}
     training, fit_counts = observations(
@@ -523,12 +534,15 @@ def main(argv=None):
                 parser.error("Provide a model ID and positive concurrency")
             asyncio.run(predict(args))
         else:
+            sources = [args.data / f"{split}.jsonl" for split in ("validation", "test")]
             if (
                 args.json
                 and args.json.exists()
-                and any(args.json.samefile(p) for p in (args.fit, args.eval))
+                and any(
+                    args.json.samefile(p) for p in (args.fit, args.eval, *sources) if p.exists()
+                )
             ):
-                parser.error("--json would overwrite predictions")
+                parser.error("--json would overwrite an input file")
             data = report(args.data, args.fit, args.eval, args.skip_quantity)
             print_report(data)
             if args.json:
