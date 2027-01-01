@@ -22,8 +22,10 @@ unlabelled.
 
 Of the 77 wrong fields, 19 differ from a labelled value and 58 have no matching top-level
 label. 37 of those 58 are values CORD labels inside a parent item (`menu.sub`): the model
-copied them correctly and returned them as rows of their own. The other 21 are extraction
-errors or gaps in the labels. Nobody checked them against the receipt images.
+copied them correctly and returned them as rows of their own. 2 are correct line totals that
+CORD labels as `menu.itemsubtotal`, which this benchmark does not read: counted as right, they
+would give 75 wrong fields at 0.90. The other 19 were not sorted by cause and can be extraction
+errors, gaps in the labels or gaps in this benchmark. Nobody checked them against the images.
 
 Menu rows are paired in order so that as many fields as possible agree, which favours the
 model. Pairing them by position instead gives 105 wrong fields at 0.90 and 15 at 0.96.
